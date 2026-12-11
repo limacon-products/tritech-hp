@@ -2,8 +2,8 @@
 
 |  項目  |  内容  |
 | --- | --- |
-| バージョン | 1.5.1 |
-| 最終更新 | 2026-11-20 |
+| バージョン | 1.5.2 |
+| 最終更新 | 2026-12-12 |
 | 本番URL | https://tritechinc.jp |
 | リポジトリ | https://github.com/limacon-products/tritech-hp (Public) |
 | ライセンス | 株式会社トライテック 所有 (All Rights Reserved、`LICENSE` 参照) |
@@ -568,6 +568,25 @@ Microsoft 365 の Graph API 経由で `info@tritechinc.jp` を真の送信元と
 - プライバシーポリシー同意必須
 - HTTPS でのみ送信（GitHub Pages SSL）
 
+**自動返信の悪用対策 (2026-12 追加・GAS 側。`_partials/contact-form-gas.js`)**
+
+このフォームは入力されたアドレス宛に自動返信するため、対策が無いと
+「他人のアドレスを入力して、当社名義で好きな文面を送らせる」悪用ができてしまう。
+
+| 対策 | 設定 (GAS の定数) |
+|---|---|
+| 自動返信メールに「お問い合わせ内容」を載せない | `ECHO_MESSAGE_IN_THANKYOU = false` |
+| 文字数の上限 (名前 60 / 会社名 100 / メール 254 / 電話 30 / 内容 4000) | `MAX_LEN`。`contact/index.html` の `maxlength` と同じ値にする |
+| メールアドレスの形式チェック、1 行項目 (種別・名前・会社名・電話) の URL と改行の禁止 | `normalizeInput()` / `looksLikeUrl()` |
+| 送信回数の上限 (全体 30 件/時・同一アドレス 3 件/時) | `RATE_LIMIT_TOTAL_PER_HOUR` / `RATE_LIMIT_PER_EMAIL_PER_HOUR` |
+| reCAPTCHA トークンの発行元サイトの確認 | `RECAPTCHA_HOSTNAMES` |
+| 外へ返すエラーは分類 (`invalid` / `recaptcha` / `rate` / `server`) のみ。詳細は GAS の実行ログ | `reject()` |
+
+- ⚠️ GAS はリポジトリから自動反映されない。`contact-form-gas.js` を直したら、GAS に貼り直して
+  「デプロイを管理」→ 既存デプロイの「編集」→「新バージョン」で更新する (URL は変わらない)
+- ⚠️ 「新しいデプロイ」で URL を変えた場合、**古いデプロイは古いコードのまま動き続ける**。必ずアーカイブする
+  (古い URL は公開リポジトリの履歴から読める)
+
 ---
 
 ## 10. ホスティング・DNS・計測
@@ -627,6 +646,32 @@ _dmarc  TXT  v=DMARC1; p=none; rua=mailto:info@tritechinc.jp; ruf=mailto:info@tr
 | robots.txt | 全許可 + `/_partials/` のみ Disallow |
 | canonical | 各ページに `https://tritechinc.jp/{page}/` 形式で設置 |
 | OGP / Twitter Card | 全ページ設置（og:image はロゴPNG） |
+
+### 10.4 セキュリティ設定 (2026-12 追加)
+
+GitHub Pages は応答ヘッダーを変更できないため、全ページの `<head>` (viewport の直後) に
+同じ 3 行を置いている。**全ページ同一の内容**で、ページを追加するときはコピーする。
+
+| 設定 | 内容 |
+|---|---|
+| CSP (`<meta http-equiv="Content-Security-Policy">`) | 読み込み先を自サイトと下記の外部サービスだけに制限 |
+| 参照元 (`<meta name="referrer">`) | `strict-origin-when-cross-origin` (外部サイトへはドメイン名だけ渡す) |
+| 枠内表示の拒否 (インライン script) | 他サイトの iframe 内で開かれたら、ページを非表示にして枠の外へ移動を試みる (クリックジャッキング対策。`frame-ancestors` は meta では効かないため JS で代替。同じサイト内の iframe は対象外) |
+
+CSP で許可している外部の読み込み先:
+
+| 用途 | 許可先 |
+|---|---|
+| Google Analytics 4 | `www.googletagmanager.com` (script) / `*.google-analytics.com` `*.analytics.google.com` `*.g.doubleclick.net` `*.google.com` `*.google.co.jp` (通信・画像) |
+| reCAPTCHA v3 | `www.google.com/recaptcha/` `www.gstatic.com/recaptcha/` (script) / `www.google.com` `recaptcha.google.com` (frame) |
+| お問い合わせ送信 (GAS) | `script.google.com` (`*.google.com` に含む) / `script.googleusercontent.com` |
+| Google Fonts | `fonts.googleapis.com` (style) / `fonts.gstatic.com` (font) |
+| Google マップ (about-detail) | `maps.google.com` `www.google.com` (frame) |
+
+- ⚠️ 新しい外部サービス (解析タグ・埋め込み・CDN など) を足すときは、CSP に許可先を足さないと**黙って読み込まれない**。
+  ブラウザの開発者ツールのコンソールに「Content Security Policy」のエラーが出ていないか確認する
+- インラインの script / style が多いため `'unsafe-inline'` を許可している (XSS の完全な防止にはならない。読み込み先と送信先の制限が主な効果)
+- HSTS などの応答ヘッダーは GitHub Pages では設定できない
 
 ---
 
@@ -797,6 +842,7 @@ git push -f origin main
 |---|---|---|
 | 2026-05-17 | 1.0.0 | 初版 |
 | 2026-05-18 | 1.0.1 | 軽微修正 |
+| 2026-12-12 | 1.5.2 | セキュリティ強化: 全ページに CSP・参照元の制限・枠内表示の拒否を追加 (§10.4) / お問い合わせフォームに文字数の上限 (`maxlength`) / GAS スクリプトに自動返信の悪用対策を追加 (本文を載せない・文字数と形式のチェック・送信回数の上限・reCAPTCHA の発行元確認・エラー詳細を外へ返さない。§9.4。**GAS への貼り直しが必要**) |
 | 2026-11-20 | 1.5.1 | シューティングゲーム: エンディング中はマウスカーソルを機体で表示 (ボタンに重なると金色に光る) / 退出時に機体が中央へ戻ってロゴに変形する演出を追加 (発進演出の逆。その後は従来の扉の演出へ) / `service-ses/` 対応領域に「組み込み系開発」タブを追加 (画像 `ses-6-embedded.jpg` は Wikimedia Commons の CC0 写真「Raspberry Pi (24066383904).jpg」/ Craig Dennis 撮影。パブリックドメイン提供のため表記不要) / 未使用だった Cloudflare 用設定 `wrangler.jsonc` を削除 (本番は GitHub Pages のみ。Cloudflare は使用していない) |
 | 2026-11-20 | 1.5.0 | シューティングゲーム v2: 発進演出 (スタート操作でタイトルのロゴが機体に変形して定位置へ) / コンボと得点表示 / アイテム (P = 3WAY・1UP) / ハイスコア保存 / 復帰直後 2 秒の無敵 / ボスの攻撃 3 パターン・発狂・HP バー / 危険ライン接近の警告 / 残り 2 ゾーン以下のロックオン表示 / 効果音・爆発リング・画面揺れ・自機の噴射炎 / スマホは押しっぱなしで連射 |
 | 2026-11-19 | 1.4.0 | TriPulse 紹介を追加: 専用ページ `/tripulse/` (ロゴアニメ・HP 用紹介動画・案件単価と市場単価・3 つの約束・名前の由来) / トップ `#sec-reward` に紹介ブロック + 動画ボタン / トップ `#sec-reason` POINT 01 に一文 (採用ページにも反映) / `service-ses/` 強み 02 に一文、強みの下に紹介ブロック + 動画ボタン / 専用ページに想定年収シミュレータの紹介とカジュアル面談への導線 (`/contact/?type=casual`、お問い合わせ種別に「カジュアル面談の申し込み」を追加) / 動画ポップアップ `tripulse-modal.js` + `tripulse.css` / `assets/video/`・`assets/images/tripulse/` 追加 / `service-list/` に「自社開発プロダクト」枠を新設 / POINT 01 の文言を「市場価値の向上が直接収入に繋がります」に修正 (TriPulse の考え方と統一) / `recruit/` に「報酬が決まる仕組み」セクションを追加 (トップから自動で写す) / sitemap に `/tripulse/` 追加 (全12 URL) |

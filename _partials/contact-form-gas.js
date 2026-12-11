@@ -47,6 +47,13 @@
  *   - サンキューメールを止めたい: ENABLE_THANKYOU = false
  *   - クライアントシークレットは24か月で期限切れ → 2028年4月頃に更新
  *   - reCAPTCHA を無効化したい: ENABLE_RECAPTCHA = false
+ *   - 送信回数の上限を変えたい: RATE_LIMIT_TOTAL_PER_HOUR / RATE_LIMIT_PER_EMAIL_PER_HOUR
+ *   - 文字数の上限を変えたい: MAX_LEN (contact/index.html の maxlength も同じ値に)
+ *   - 自動返信に問い合わせ本文を載せたい: ECHO_MESSAGE_IN_THANKYOU = true (悪用されやすくなる)
+ *   - このファイルを直したら、GAS に貼り直して「デプロイを管理」→ 既存デプロイの
+ *     「編集」→ バージョン「新バージョン」で更新する (URL は変わらない)。
+ *     「新しいデプロイ」で URL を変えた場合は、古いデプロイを必ずアーカイブする
+ *     (古い URL は古いコードのまま動き続ける)
  *   - reCAPTCHA の判定厳しさを調整: RECAPTCHA_MIN_SCORE (0.0〜1.0)
  *     大きいほど厳格 (= 人間でも弾かれやすい)、小さいほど緩い
  */
@@ -70,34 +77,71 @@ const ENABLE_SHEET_LOG = false;                               // スプレッド
 const SHEET_ID = '';                                          // 保存する場合のシートID
 const ENABLE_RECAPTCHA = true;                                // reCAPTCHA v3 検証 ON/OFF
 const RECAPTCHA_MIN_SCORE = 0.5;                              // 0.0(bot)〜1.0(人間)、未満は拒否
+
+/* ── 悪用対策 (2026-12 追加) ──
+ * このフォームは「入力されたアドレス宛に自動返信する」ため、対策が無いと
+ * 第三者あての迷惑メール送信に使われうる。下記で歯止めをかける。 */
+const RECAPTCHA_HOSTNAMES = ['tritechinc.jp', 'www.tritechinc.jp']; // このサイトで発行されたトークンだけ通す
+const MAX_BODY_BYTES = 20000;                                 // 受け付ける POST 本文の上限 (文字数)
+const MAX_LEN = { type: 40, name: 60, company: 100, email: 254, tel: 30, message: 4000 }; // contact/index.html の maxlength と揃える
+const ECHO_MESSAGE_IN_THANKYOU = false;                       // 自動返信に「お問い合わせ内容」を載せるか (false 推奨)
+const RATE_LIMIT_TOTAL_PER_HOUR = 30;                         // フォーム全体の 1 時間あたり送信上限
+const RATE_LIMIT_PER_EMAIL_PER_HOUR = 3;                      // 同じメールアドレスの 1 時間あたり送信上限
 /* =================== */
 
 function doPost(e) {
   try {
     const raw = (e && e.postData && e.postData.contents) ? e.postData.contents : '{}';
-    const data = JSON.parse(raw);
+    if (raw.length > MAX_BODY_BYTES) {
+      return reject('invalid', 'body too large: ' + raw.length);
+    }
+    const data = normalizeInput(JSON.parse(raw));
 
     // 必須項目チェック
     const required = ['type', 'name', 'email', 'message'];
     for (const k of required) {
-      if (!data[k] || String(data[k]).trim() === '') {
-        return jsonResponse({ ok: false, error: 'missing: ' + k });
+      if (data[k] === '') {
+        return reject('invalid', 'missing: ' + k);
+      }
+    }
+
+    // 文字数の上限
+    for (const k in MAX_LEN) {
+      if (data[k].length > MAX_LEN[k]) {
+        return reject('invalid', 'too long: ' + k + ' (' + data[k].length + ')');
+      }
+    }
+
+    // メールアドレスの形式
+    if (!/^[^\s@<>(),;:"\\]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(data.email)) {
+      return reject('invalid', 'bad email format');
+    }
+
+    // 1 行項目 (自動返信メールにも載る) に URL を書かせない
+    for (const k of ['type', 'name', 'company', 'tel']) {
+      if (looksLikeUrl(data[k])) {
+        return reject('invalid', 'url in ' + k);
       }
     }
 
     // 簡易スパム対策: メッセージにURLが3つ以上含まれていたら拒否
-    const urlCount = (String(data.message).match(/https?:\/\//g) || []).length;
+    const urlCount = (data.message.match(/https?:\/\//gi) || []).length;
     if (urlCount >= 3) {
-      return jsonResponse({ ok: false, error: 'too many URLs' });
+      return reject('invalid', 'too many URLs');
     }
 
     // reCAPTCHA v3 検証 (スコア閾値未満は拒否)
     if (ENABLE_RECAPTCHA) {
       const verifyResult = verifyRecaptcha(data.recaptchaToken);
       if (!verifyResult.ok) {
-        console.warn('[recaptcha] rejected:', verifyResult);
-        return jsonResponse({ ok: false, error: 'recaptcha failed: ' + verifyResult.reason });
+        return reject('recaptcha', verifyResult.reason);
       }
+    }
+
+    // 送信回数の上限 (全体 / 同じメールアドレス)
+    const limited = checkRateLimit(data.email);
+    if (limited) {
+      return reject('rate', limited);
     }
 
     // アクセストークン取得 (キャッシュ利用)
@@ -133,8 +177,65 @@ function doPost(e) {
     return jsonResponse({ ok: true });
 
   } catch (err) {
+    // 内部のエラー文 (Microsoft 側の応答など) は外へ返さない。詳細は GAS の実行ログで見る
     console.error('[doPost]', err);
-    return jsonResponse({ ok: false, error: String(err) });
+    return jsonResponse({ ok: false, error: 'server' });
+  }
+}
+
+/* 拒否の応答。外へ返すのは分類 (invalid / recaptcha / rate) だけで、
+ * 詳しい理由は GAS の実行ログにだけ残す */
+function reject(code, detail) {
+  console.warn('[reject] ' + code + ': ' + detail);
+  return jsonResponse({ ok: false, error: code });
+}
+
+/* 入力を文字列にそろえる。1 行項目は改行・制御文字を空白に置き換える
+ * (メールの件名や署名行に改行を差し込ませない) */
+function normalizeInput(src) {
+  const obj = (src && typeof src === 'object') ? src : {};
+  const str = v => (v === undefined || v === null) ? '' : String(v);
+  const oneLine = v => str(v).replace(/[\u0000-\u001F\u007F\u2028\u2029]+/g, ' ').trim();
+  return {
+    type: oneLine(obj.type),
+    name: oneLine(obj.name),
+    company: oneLine(obj.company),
+    email: oneLine(obj.email),
+    tel: oneLine(obj.tel),
+    message: str(obj.message).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim(),
+    userAgent: oneLine(obj.userAgent).slice(0, 300),
+    recaptchaToken: str(obj.recaptchaToken).slice(0, 4000),
+  };
+}
+
+function looksLikeUrl(v) {
+  return /https?:|:\/\/|www\./i.test(v);
+}
+
+/* 送信回数の上限。超えていたら理由の文字列、問題なければ '' を返す。
+ * CacheService の 1 時間カウンタ (厳密ではないが、大量送信の歯止めには十分) */
+function checkRateLimit(email) {
+  const lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(5000);
+  } catch (e) {
+    return 'lock timeout';
+  }
+  try {
+    const cache = CacheService.getScriptCache();
+    const hour = Math.floor(Date.now() / 3600000);
+    const digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, email.toLowerCase());
+    const mailKey = 'rl_m_' + hour + '_' + Utilities.base64EncodeWebSafe(digest).slice(0, 24);
+    const totalKey = 'rl_t_' + hour;
+    const total = parseInt(cache.get(totalKey) || '0', 10);
+    const perMail = parseInt(cache.get(mailKey) || '0', 10);
+    if (total >= RATE_LIMIT_TOTAL_PER_HOUR) return 'total limit (' + total + ')';
+    if (perMail >= RATE_LIMIT_PER_EMAIL_PER_HOUR) return 'per-email limit (' + perMail + ')';
+    cache.put(totalKey, String(total + 1), 3700);
+    cache.put(mailKey, String(perMail + 1), 3700);
+    return '';
+  } finally {
+    lock.releaseLock();
   }
 }
 
@@ -143,6 +244,7 @@ function doPost(e) {
  *  Google の siteverify API にトークンを送信してスコアを取得
  *    - スコアが RECAPTCHA_MIN_SCORE 未満なら拒否
  *    - action 名が一致しない場合も拒否
+ *    - トークンの発行元サイト (hostname) が RECAPTCHA_HOSTNAMES に無い場合も拒否
  *    - シークレットキーは Script Properties (RECAPTCHA_SECRET) に格納
  *  返り値: { ok: true } または { ok: false, reason: '...' }
  * ════════════════════════════════════════════ */
@@ -170,6 +272,9 @@ function verifyRecaptcha(token) {
     }
     if (json.action !== 'contact_submit') {
       return { ok: false, reason: 'action mismatch: ' + json.action };
+    }
+    if (RECAPTCHA_HOSTNAMES.indexOf(json.hostname) === -1) {
+      return { ok: false, reason: 'hostname mismatch: ' + json.hostname };
     }
     if (typeof json.score !== 'number' || json.score < RECAPTCHA_MIN_SCORE) {
       return { ok: false, reason: 'low score: ' + json.score };
@@ -292,7 +397,7 @@ function buildInternalNoticeBody(data) {
     data.message,
     '',
     '────────────────────────────',
-    '送信日時: ' + (data.sentAt || new Date().toISOString()),
+    '送信日時: ' + new Date().toISOString(),
     'User-Agent: ' + (data.userAgent || '-'),
     '',
     '※ 返信される場合は、このメールに「返信」してください。',
@@ -319,7 +424,11 @@ function buildThankYouBody(data) {
     '────────────────────────────',
     '',
     '【お問い合わせ内容】',
-    data.message,
+    // 入力されたアドレス宛に届くメールなので、既定では本文を載せない
+    // (他人のアドレスを入力して、好きな文面を当社名義で送らせる悪用を防ぐ)
+    ECHO_MESSAGE_IN_THANKYOU
+      ? data.message
+      : '（フォームにご入力いただいた内容で承りました。\n   安全のため、このメールには記載しておりません）',
     '',
     '────────────────────────────',
     '',

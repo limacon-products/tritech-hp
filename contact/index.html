@@ -3,6 +3,10 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<!-- セキュリティ: 読み込み先の制限 (CSP) / 参照元の送信範囲 / 他サイトの枠内表示の拒否。全ページ同一 (docs/SPEC.md §10.4) -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://www.googletagmanager.com https://www.google.com/recaptcha/ https://www.gstatic.com/recaptcha/; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https://*.google-analytics.com https://*.googletagmanager.com https://*.g.doubleclick.net https://*.google.com https://*.google.co.jp; connect-src 'self' https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com https://*.g.doubleclick.net https://*.google.com https://script.googleusercontent.com; frame-src https://maps.google.com https://www.google.com https://recaptcha.google.com; media-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<script>if(self!==top){try{if(top.location.host!==location.host)throw 0}catch(e){document.documentElement.style.display='none';try{top.location=self.location.href}catch(_){}}}</script>
 <title>お問い合わせ | 株式会社トライテック</title>
 <meta name="description" content="株式会社トライテックへのお問い合わせフォーム。1週間以内に担当者よりご返信いたします。">
 <link rel="canonical" href="https://tritechinc.jp/contact/">
@@ -312,28 +316,28 @@
         <div class="cf-field cf-row">
           <div class="cf-field">
             <label for="cf-name">お名前 <span class="cf-required">必須</span></label>
-            <input type="text" id="cf-name" name="お名前" placeholder="山田 太郎" required>
+            <input type="text" id="cf-name" name="お名前" placeholder="山田 太郎" maxlength="60" required>
           </div>
           <div class="cf-field">
             <label for="cf-company">会社名 <span class="cf-optional">任意</span></label>
-            <input type="text" id="cf-company" name="会社名" placeholder="株式会社サンプル">
+            <input type="text" id="cf-company" name="会社名" placeholder="株式会社サンプル" maxlength="100">
           </div>
         </div>
 
         <div class="cf-field cf-row">
           <div class="cf-field">
             <label for="cf-email">メールアドレス <span class="cf-required">必須</span></label>
-            <input type="email" id="cf-email" name="メールアドレス" placeholder="example@company.co.jp" required>
+            <input type="email" id="cf-email" name="メールアドレス" placeholder="example@company.co.jp" maxlength="254" required>
           </div>
           <div class="cf-field">
             <label for="cf-tel">電話番号 <span class="cf-optional">任意</span></label>
-            <input type="tel" id="cf-tel" name="電話番号" placeholder="03-1234-5678">
+            <input type="tel" id="cf-tel" name="電話番号" placeholder="03-1234-5678" maxlength="30">
           </div>
         </div>
 
         <div class="cf-field">
           <label for="cf-message">お問い合わせ内容 <span class="cf-required">必須</span></label>
-          <textarea id="cf-message" name="お問い合わせ内容" placeholder="お問い合わせの詳細をご記入ください。" required></textarea>
+          <textarea id="cf-message" name="お問い合わせ内容" placeholder="お問い合わせの詳細をご記入ください。" maxlength="4000" required></textarea>
         </div>
 
         <div class="cf-notice">
